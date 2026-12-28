@@ -2,10 +2,10 @@
 
 ## Purpose
 
-[fahlman/YouTubeKit](https://github.com/fahlman/YouTubeKit) maintains a small set of
-patches to [alexeichhorn/YouTubeKit](https://github.com/alexeichhorn/YouTubeKit)
-for a macOS consumer. Keep the upstream Swift package layout and Apple platform
-support. Start with [usage and compatibility](README.md), the
+`fahlman` owns [this fork](https://github.com/fahlman/YouTubeKit) of the
+[YouTubeKit Swift package](https://github.com/alexeichhorn/YouTubeKit). It carries
+a small set of patches for a macOS consumer. Keep the upstream package layout
+and Apple platform support. Start with [usage and compatibility](README.md), the
 [manifest](Package.swift) and the [integration record](https://github.com/fahlman/YouTubeKit/pull/1).
 This guide describes the integration branch. Check which patches are present
 before working on a single upstream contribution.
@@ -15,13 +15,13 @@ before working on a single upstream contribution.
 | Toolchain | Checked 2026-12-28 |
 | --- | --- |
 | Xcode | 27.3 (27C47) |
-| Swift | 6.4.4, language mode 5 ([inherited Swift tools 5.9 manifest](https://github.com/fahlman/YouTubeKit/pull/1#issuecomment-8156764122)) |
+| Swift | 6.4.4, language mode 5; [inherited Swift tools 5.9 manifest](https://github.com/fahlman/YouTubeKit/pull/1#issuecomment-8156764122) |
 | SDK | macOS 27.3 |
-| Minimum macOS | No explicit package minimum. [Recorded SwiftPM build](https://github.com/fahlman/YouTubeKit/pull/1#issuecomment-8156764122) targeted 12.0 for the library and 14.0 for tests. The README describes API availability from 10.15. |
+| Minimum macOS | none; the manifest declares no minimum. The [recorded SwiftPM build](https://github.com/fahlman/YouTubeKit/pull/1#issuecomment-8156764122) targeted 12.0 for the library and 14.0 for tests. |
 
-The platform list in the manifest is commented out. Recheck generated targets
-when changing toolchains. The library runs bundled JavaScript using Apple's
-JavaScriptCore. The upstream maintenance script uses Bash.
+The README describes API availability from macOS 10.15. Recheck generated
+targets when changing toolchains. The library runs bundled JavaScript using
+Apple's JavaScriptCore. The upstream maintenance script uses Bash.
 It pins no Bash or Node.js version.
 
 ## Commands
@@ -32,6 +32,9 @@ the local shared rules and machine availability.
 - Build the library in Release mode with `xcrun swift build -c release --jobs 1`.
 - Run the focused offline suite with the following command. SwiftPM's filter
   includes matching test classes that exist on the checked-out branch.
+  The integration patches leave the cipher and parser unchanged, so the filter
+  omits `CipherTests` and `ParserTests`. Run those classes when changing the
+  corresponding components.
 
 ```sh
 xcrun swift test --jobs 1 --filter 'AudioOnlyTests|PlayerScriptCacheTests|StreamDurationTests|RequestCancellationTests|HTTPStatusTests|ExtractionTests|ExtensionTests|ITagsTests'
@@ -45,9 +48,9 @@ xcrun swift test --jobs 1 --filter 'AudioOnlyTests|PlayerScriptCacheTests|Stream
   repository. Run `git diff --check` on the change. There is no package-specific
   documentation checker.
 - For code changes, run the affected offline tests. For an integration update,
-  check the Release build and the combined offline suite. Before merging a
-  consumer's pin change, verify the proposed commit in that consumer under its own
-  build and test instructions.
+  check the Release build and run the focused offline suite above.
+  Before merging a consumer's pin change, verify the proposed commit in that
+  consumer under its own build and test instructions.
 - Unfiltered `swift test` includes live network and playback tests. Keep live
   verification separate. The local-only consumer uses Blender Foundation open
   movies and explicitly selects `methods: [.local]`.
