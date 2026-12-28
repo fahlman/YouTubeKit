@@ -106,6 +106,7 @@ public class YouTube {
                 os_log("Watch page blocked, falling back to embed page", log: log, type: .info)
                 _watchHTML = try await embedHTML
             } else {
+                try HTTPStatusError.validate(response)
                 _watchHTML = String(data: data, encoding: .utf8) ?? ""
             }
             return _watchHTML!
@@ -122,7 +123,8 @@ public class YouTube {
             request.setValue("en-US,en", forHTTPHeaderField: "accept-language")
             request.setValue("https://www.reddit.com/", forHTTPHeaderField: "Referer")
             request.httpShouldHandleCookies = false
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try HTTPStatusError.validate(response)
             _embedHTML = String(data: data, encoding: .utf8) ?? ""
             return _embedHTML!
         }
@@ -195,7 +197,8 @@ public class YouTube {
             if let cached = await Self.scriptCache.entry(for: url) {
                 entry = cached
             } else {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let (data, response) = try await URLSession.shared.data(from: url)
+                try HTTPStatusError.validate(response)
                 guard let source = String(data: data, encoding: .utf8), !source.isEmpty else {
                     throw YouTubeKitError.extractError
                 }
