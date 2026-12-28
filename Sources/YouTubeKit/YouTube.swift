@@ -283,6 +283,10 @@ public class YouTube {
                         
                         let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
                         
+                        if !newStreams.isEmpty, let script {
+                            await Self.scriptCache.confirm(script)
+                        }
+
                         // make sure only one stream per itag exists
                         for stream in newStreams {
                             if existingITags.insert(stream.itag.itag).inserted {
