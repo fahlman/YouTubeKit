@@ -375,22 +375,13 @@ class Extraction {
         return result
     }
     
-    class func applyDescrambler(streamData: InnerTube.StreamingData) -> [InnerTube.StreamingData.Format] {
-        /*if streamData.keys.contains("url") {
-            return nil
-        }*/
-        
-        var formats = [InnerTube.StreamingData.Format]()
-        if let streamFormats = streamData.formats {
-            formats += streamFormats
-        }
-        if let adaptiveFormats = streamData.adaptiveFormats {
-            formats += adaptiveFormats
-        }
+    class func applyDescrambler(
+        streamData: InnerTube.StreamingData, selection: StreamSelection = .all
+    ) -> [InnerTube.StreamingData.Format] {
+        var formats = (streamData.formats ?? []) + (streamData.adaptiveFormats ?? [])
+        // Exclude protected and unwanted formats before resolving URLs or deduplicating itags.
+        formats.removeAll { !($0.drmFamilies?.isEmpty ?? true) || !selection.includes($0) }
 
-        // Protected formats must not displace playable alternatives during itag deduplication.
-        formats.removeAll { !($0.drmFamilies?.isEmpty ?? true) }
-        
         for (i, data) in formats.enumerated() {
             if data.url == nil {
                 if let signatureCipher = data.signatureCipher {

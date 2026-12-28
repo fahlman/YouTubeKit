@@ -239,90 +239,76 @@ public class YouTube {
         }
     }
 
-    /// Interface to query both adaptive (DASH) and progressive streams.
-    /// Returns a list of streams if they have been initialized.
-    /// If the streams have not been initialized, finds all relevant streams and initializes them.
+    /// All adaptive and combined streams. Only this complete query populates the stream cache.
     public var streams: [Stream] {
         get async throws {
             try Task.checkCancellation()
-            if let cached = _fmtStreams {
-                return cached
-            }
-
-            let eligibleMethods = try await methodsForStreams(check: checkAvailability)
-            let result = try await Task.retry(with: eligibleMethods) { method in
-                switch method {
-#if canImport(JavaScriptCore)
-                case .local:
-                    // loads fallback clients if the default ones returned no streaming data
-                    _ = try await self.streamingData
-                    let videoInfos = try await self.videoInfos
-                    
-                    var streams = [Stream]()
-                    var existingITags = Set<Int>()
-                    
-                    func process(videoInfo: InnerTube.VideoInfo) async throws {
-                        try Task.checkCancellation()
-                        guard let streamingData = videoInfo.streamingData else { return }
-                        
-                        var streamManifest = Extraction.applyDescrambler(streamData: streamingData)
-                        
-                        do {
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript())
-                        } catch {
-                            try Task.checkCancellation()
-                            if error is CancellationError { throw error }
-                            let rejected = script
-                            script = nil
-                            _jsURL = nil
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript(replacing: rejected))
-                        }
-                        
-                        // filter out dubbed audio tracks
-                        streamManifest = Extraction.filterOutDubbedAudio(streamManifest: streamManifest)
-                        
-                        let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
-                        
-                        if !newStreams.isEmpty, let script {
-                            await Self.scriptCache.confirm(script)
-                        }
-
-                        // make sure only one stream per itag exists
-                        for stream in newStreams {
-                            if existingITags.insert(stream.itag.itag).inserted {
-                                streams.append(stream)
-                            }
-                        }
-                    }
-                    
-                    for videoInfo in videoInfos {
-                        try await process(videoInfo: videoInfo)
-                    }
-                    
-                    // if no progressive (audio+video) tracks were found, try to do one more call to maybe get them
-                    if !streams.contains(where: { $0.includesVideoAndAudioTrack }) {
-                        if let videoInfo = try? await loadAdditionalVideoInfos(forClient: .mediaConnectFrontend), videoInfo.streamingData != nil {
-                            os_log("Found no progressive streams. Called mediaConnectFrontend client to get additional video infos", log: log, type: .info)
-                            try await process(videoInfo: videoInfo)
-                        }
-                    }
-                    
-                    return streams
-#endif
-                    
-                case .remote(let serverURL):
-                    let remoteClient = RemoteYouTubeClient(serverURL: serverURL)
-                    let remoteStreams = try await remoteClient.extractStreams(forVideoID: videoID)
-                    
-                    return remoteStreams.compactMap { try? Stream(remoteStream: $0) }
-                }
-            }
-            
+            if let cached = _fmtStreams { return cached }
+            let result = try await extractStreams(.all)
             _fmtStreams = result
             return result
         }
     }
-    
+
+    /// Return audio tracks without video, optionally limited to formats the caller can use.
+    /// Local extraction skips video formats and requests an extra response only if no track
+    /// matches. A remote server still returns its full list, which is filtered here.
+    public func audioOnlyStreams(
+        matching accepts: @escaping @Sendable (Stream) -> Bool = { _ in true }
+    ) async throws -> [Stream] {
+        try Task.checkCancellation()
+        return try await extractStreams(.audioOnly(accepts))
+    }
+
+    private func extractStreams(_ selection: StreamSelection) async throws -> [Stream] {
+        let eligibleMethods = try await methodsForStreams(check: checkAvailability)
+        return try await Task.retry(with: eligibleMethods) { method in
+            switch method {
+#if canImport(JavaScriptCore)
+            case .local:
+                // This also loads fallback clients when the initial responses lack stream data.
+                _ = try await self.streamingData
+                let responses = try await self.videoInfos
+                return try await selection.localStreams(from: responses, resolve: self.resolveFormats) {
+                    try await self.loadAdditionalVideoInfos(forClient: .mediaConnectFrontend)
+                }
+#endif
+            case .remote(let serverURL):
+                let remoteClient = RemoteYouTubeClient(serverURL: serverURL)
+                let remoteStreams = try await remoteClient.extractStreams(forVideoID: videoID)
+                return selection.select(remoteStreams.compactMap { try? Stream(remoteStream: $0) })
+            }
+        }
+    }
+
+#if canImport(JavaScriptCore)
+    private func resolveFormats(
+        _ formats: [InnerTube.StreamingData.Format], for videoInfo: InnerTube.VideoInfo
+    ) async throws -> [Stream] {
+        var streamManifest = formats
+        do {
+            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript())
+        } catch {
+            try Task.checkCancellation()
+            if error is CancellationError { throw error }
+            let rejected = script
+            script = nil
+            _jsURL = nil
+            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript(replacing: rejected))
+        }
+
+        // filter out dubbed audio tracks
+        streamManifest = Extraction.filterOutDubbedAudio(streamManifest: streamManifest)
+
+        let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
+
+        if !newStreams.isEmpty, let script {
+            await Self.scriptCache.confirm(script)
+        }
+        return newStreams
+    }
+#endif
+
     /// Returns a list of live streams - currently only HLS supported
     /// - Note: Currently doesn't respect `method` set. It always uses `.local`
     public var livestreams: [Livestream] {
