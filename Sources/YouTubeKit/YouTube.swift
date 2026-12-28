@@ -11,16 +11,9 @@ import Foundation
 @available(iOS 13.0, watchOS 6.0, tvOS 13.0, macOS 10.15, *)
 public class YouTube {
     
-    private var _js: String?
+    private static let scriptCache = PlayerScriptCache()
+    private var script: PlayerScriptCache.Entry?
     private var _jsURL: URL?
-    
-#if swift(>=5.10)
-    nonisolated(unsafe) private static var __js: String? // caches js between calls
-    nonisolated(unsafe) private static var __jsURL: URL?
-#else
-    private static var __js: String? // caches js between calls
-    private static var __jsURL: URL?
-#endif
     
     private var _videoInfos: [InnerTube.VideoInfo]?
     
@@ -113,6 +106,7 @@ public class YouTube {
                 os_log("Watch page blocked, falling back to embed page", log: log, type: .info)
                 _watchHTML = try await embedHTML
             } else {
+                try HTTPStatusError.validate(response)
                 _watchHTML = String(data: data, encoding: .utf8) ?? ""
             }
             return _watchHTML!
@@ -129,7 +123,8 @@ public class YouTube {
             request.setValue("en-US,en", forHTTPHeaderField: "accept-language")
             request.setValue("https://www.reddit.com/", forHTTPHeaderField: "Referer")
             request.httpShouldHandleCookies = false
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try HTTPStatusError.validate(response)
             _embedHTML = String(data: data, encoding: .utf8) ?? ""
             return _embedHTML!
         }
@@ -193,24 +188,17 @@ public class YouTube {
         }
     }
     
-    var js: String {
-        get async throws {
-            if let cached = _js {
-                return cached
-            }
-            
-            let jsURL = try await jsURL
-            
-            if YouTube.__jsURL != jsURL {
-                let (data, _) = try await URLSession.shared.data(from: jsURL)
-                _js = String(data: data, encoding: .utf8) ?? ""
-                YouTube.__js = _js
-                YouTube.__jsURL = jsURL
-            } else {
-                _js = YouTube.__js
-            }
-            return _js!
+    private func playerScript(replacing rejected: PlayerScriptCache.Entry? = nil) async throws -> String {
+        if rejected == nil, let script { return script.source }
+
+        let url = try await jsURL
+        let entry = try await Self.scriptCache.load(for: url, replacing: rejected) {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            try HTTPStatusError.validate(response)
+            return data
         }
+        script = entry
+        return entry.source
     }
 
     var signatureTimestamp: Int? {
@@ -219,7 +207,7 @@ public class YouTube {
                 return cached
             }
             
-            _signatureTimestamp = try await Extraction.extractSignatureTimestamp(fromJS: js)
+            _signatureTimestamp = try await Extraction.extractSignatureTimestamp(fromJS: playerScript())
             return _signatureTimestamp
         }
     }
@@ -235,17 +223,34 @@ public class YouTube {
         }
     }
     
+    /// A failed local HTTP preflight cannot establish video availability.
+    /// Keep explicitly configured remote methods eligible in that case.
+    func methodsForStreams(check: () async throws -> Void) async throws -> [ExtractionMethod] {
+        do {
+            try await check()
+            return methods
+        } catch let error as HTTPStatusError {
+            let remoteMethods = methods.filter {
+                if case .remote = $0 { return true }
+                return false
+            }
+            guard !remoteMethods.isEmpty else { throw error }
+            return remoteMethods
+        }
+    }
+
     /// Interface to query both adaptive (DASH) and progressive streams.
     /// Returns a list of streams if they have been initialized.
     /// If the streams have not been initialized, finds all relevant streams and initializes them.
     public var streams: [Stream] {
         get async throws {
-            try await checkAvailability()
+            try Task.checkCancellation()
             if let cached = _fmtStreams {
                 return cached
             }
-            
-            let result = try await Task.retry(with: methods) { method in
+
+            let eligibleMethods = try await methodsForStreams(check: checkAvailability)
+            let result = try await Task.retry(with: eligibleMethods) { method in
                 switch method {
 #if canImport(JavaScriptCore)
                 case .local:
@@ -257,19 +262,20 @@ public class YouTube {
                     var existingITags = Set<Int>()
                     
                     func process(videoInfo: InnerTube.VideoInfo) async throws {
+                        try Task.checkCancellation()
                         guard let streamingData = videoInfo.streamingData else { return }
                         
                         var streamManifest = Extraction.applyDescrambler(streamData: streamingData)
                         
                         do {
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: js)
+                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript())
                         } catch {
-                            // to force an update to the js file, we clear the cache and retry
-                            _js = nil
+                            try Task.checkCancellation()
+                            if error is CancellationError { throw error }
+                            let rejected = script
+                            script = nil
                             _jsURL = nil
-                            YouTube.__js = nil
-                            YouTube.__jsURL = nil
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: js)
+                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript(replacing: rejected))
                         }
                         
                         // filter out dubbed audio tracks
@@ -277,6 +283,10 @@ public class YouTube {
                         
                         let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
                         
+                        if !newStreams.isEmpty, let script {
+                            await Self.scriptCache.confirm(script)
+                        }
+
                         // make sure only one stream per itag exists
                         for stream in newStreams {
                             if existingITags.insert(stream.itag.itag).inserted {
@@ -336,6 +346,7 @@ public class YouTube {
                     return [streamingData]
                 }
 
+                try Task.checkCancellation()
                 try await bypassAgeGate()
                 let streamingData = try await videoInfos.compactMap { $0.streamingData }
                 if !streamingData.isEmpty {
@@ -360,22 +371,13 @@ public class YouTube {
                 return cached
             }
             
-            // try extracting video infos from watch html directly as well
-            let watchVideoInfoTask = Task<InnerTube.VideoInfo?, Never> { [log] in
-                do {
-                    return nil //try await Extraction.getVideoInfo(fromHTML: watchHTML)  // (temporarily disabled)
-                } catch let error {
-                    os_log("Couldn't extract video info from main watch html: %{public}@", log: log, type: .debug, error.localizedDescription)
-                    return nil
-                }
-            }
-
+            try Task.checkCancellation()
             let signatureTimestamp = try await signatureTimestamp
             let ytcfg = try await ytcfg
             
             let innertubeClients: [InnerTube.ClientType] = [.tvSamsung, .visionOS, .web]
             
-            let results: [Result<InnerTube.VideoInfo, Error>] = await innertubeClients.concurrentMap { [videoID, useOAuth, allowOAuthCache] client in
+            let results: [Result<InnerTube.VideoInfo, Error>] = try await innertubeClients.concurrentMap { [videoID, useOAuth, allowOAuthCache] client in
                 let innertube = InnerTube(client: client, signatureTimestamp: signatureTimestamp, ytcfg: ytcfg, useOAuth: useOAuth, allowCache: allowOAuthCache)
                 
                 do {
@@ -398,11 +400,6 @@ public class YouTube {
                 }
             }
             
-            // append potentially extracted video info (with least priority)
-            if let watchVideoInfo = await watchVideoInfoTask.value {
-                videoInfos.append(watchVideoInfo)
-            }
-            
             // remove video infos with incorrect videoID
             for (i, videoInfo) in videoInfos.enumerated() where videoInfo.videoDetails?.videoId != videoID {
                 os_log("Skipping player response from client %{public}i. Got player response for %{public}@ instead of %{public}@", log: log, type: .info, i, videoInfo.videoDetails?.videoId ?? "nil", videoID)
@@ -419,6 +416,7 @@ public class YouTube {
     }
     
     private func loadAdditionalVideoInfos(forClient client: InnerTube.ClientType) async throws -> InnerTube.VideoInfo {
+        try Task.checkCancellation()
         let signatureTimestamp = try await signatureTimestamp
         let ytcfg = if client == .webEmbed {
             try await Extraction.extractYtCfg(from: embedHTML)
