@@ -28,6 +28,18 @@ let streams = try await video.streams
 ```
 This will return an array of `Stream` objects.
 
+For audio without a video track, this fork also supports a narrower query:
+
+```swift
+let audio = try await video.audioOnlyStreams()
+```
+
+To restrict the results, use `try await video.audioOnlyStreams { $0.fileExtension == .m4a }`
+instead. Local extraction skips video formats before resolving URLs. It tries an
+additional player response only if no usable audio matches. Remote extraction
+filters the server's results locally. This query leaves the full `streams` cache
+alone and keeps the configured extraction methods.
+
 
 3. Filter for the stream you want by using a normal filter or with provided helper functions like:
 ```swift
