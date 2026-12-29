@@ -188,8 +188,8 @@ public class YouTube {
         }
     }
     
-    private func playerScript(replacing rejected: PlayerScriptCache.Entry? = nil) async throws -> String {
-        if rejected == nil, let script { return script.source }
+    private func playerScript(replacing rejected: PlayerScriptCache.Entry? = nil) async throws -> PlayerScriptCache.Entry {
+        if rejected == nil, let script { return script }
 
         let url = try await jsURL
         let entry = try await Self.scriptCache.load(for: url, replacing: rejected) {
@@ -198,7 +198,7 @@ public class YouTube {
             return data
         }
         script = entry
-        return entry.source
+        return entry
     }
 
     var signatureTimestamp: Int? {
@@ -207,7 +207,7 @@ public class YouTube {
                 return cached
             }
             
-            _signatureTimestamp = try await Extraction.extractSignatureTimestamp(fromJS: playerScript())
+            _signatureTimestamp = try await Extraction.extractSignatureTimestamp(fromJS: playerScript().source)
             return _signatureTimestamp
         }
     }
@@ -265,26 +265,27 @@ public class YouTube {
                         try Task.checkCancellation()
                         guard let streamingData = videoInfo.streamingData else { return }
                         
-                        var streamManifest = Extraction.applyDescrambler(streamData: streamingData)
-                        
+                        func streamsForScript(replacing rejected: PlayerScriptCache.Entry? = nil) async throws -> [Stream] {
+                            let entry = try await self.playerScript(replacing: rejected)
+                            return try await Self.scriptCache.process(entry) { program in
+                                var manifest = Extraction.applyDescrambler(streamData: streamingData)
+                                let prepared = try Extraction.applySignature(streamManifest: &manifest, program: program)
+                                let original = Extraction.filterOutDubbedAudio(streamManifest: manifest)
+                                let streams = original.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
+                                return (streams, prepared)
+                            }
+                        }
+
+                        let newStreams: [Stream]
                         do {
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript())
+                            newStreams = try await streamsForScript()
                         } catch {
                             try Task.checkCancellation()
                             if error is CancellationError { throw error }
                             let rejected = script
                             script = nil
                             _jsURL = nil
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: playerScript(replacing: rejected))
-                        }
-                        
-                        // filter out dubbed audio tracks
-                        streamManifest = Extraction.filterOutDubbedAudio(streamManifest: streamManifest)
-                        
-                        let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
-                        
-                        if !newStreams.isEmpty, let script {
-                            await Self.scriptCache.confirm(script)
+                            newStreams = try await streamsForScript(replacing: rejected)
                         }
 
                         // make sure only one stream per itag exists

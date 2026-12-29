@@ -111,4 +111,110 @@ final class PlayerScriptCacheTests: XCTestCase {
             for await valid in group { XCTAssertTrue(valid) }
         }
     }
+
+    func testReusesPreparedTextOnlyForSameURLAndBytes() async throws {
+        let cache = PlayerScriptCache()
+        let url = try XCTUnwrap(URL(string: "https://example.com/player"))
+        let entry = PlayerScriptCache.Entry(url: url, data: Data("é".utf8))
+        var inputs = [PlayerProgram]()
+        func lookup(_ source: PlayerScriptCache.Entry) async throws {
+            let streams = try await cache.process(source) { program in
+                inputs.append(program)
+                return ([1], "prepared")
+            }
+            XCTAssertEqual(streams, [1])
+        }
+
+        try await lookup(entry)
+        let hit = try await cache.load(for: url, replacing: nil) { throw URLError(.notConnectedToInternet) }
+        try await lookup(hit)
+        // Canonically equivalent Swift strings may have different JavaScript code units.
+        try await lookup(.init(url: url, data: Data("e\u{301}".utf8)))
+        try await lookup(.init(url: url.appendingPathComponent("other"), data: Data("e\u{301}".utf8)))
+        try await lookup(entry)
+        XCTAssertEqual(inputs, [.source("é"), .prepared("prepared"), .source("e\u{301}"),
+                                .source("e\u{301}"), .source("é")])
+    }
+
+    func testEmptyResultsAndMissingPreparationDoNotPoisonCache() async throws {
+        let cache = PlayerScriptCache()
+        let url = try XCTUnwrap(URL(string: "https://example.com/player"))
+        let entry = PlayerScriptCache.Entry(url: url, data: Data("input".utf8))
+        let _: [Int] = try await cache.process(entry) { _ in ([], "unused") }
+        let cached = await cache.entry(for: url)
+        XCTAssertNil(cached)
+        for text in [nil, "", "usable"] as [String?] {
+            let _: [Int] = try await cache.process(entry) { program in
+                XCTAssertEqual(program, .source("input"))
+                return ([1], text)
+            }
+        }
+        let _: [Int] = try await cache.process(entry) { program in
+            XCTAssertEqual(program, .prepared("usable"))
+            return ([1], nil)
+        }
+    }
+
+    func testBadPreparationRetriesWithSourceAndRetainsOnlyReplacement() async throws {
+        for throwsError in [false, true] {
+            let cache = PlayerScriptCache()
+            let url = try XCTUnwrap(URL(string: "https://example.com/player"))
+            let entry = PlayerScriptCache.Entry(url: url, data: Data("input".utf8))
+            await cache.confirm(entry, prepared: "bad")
+            var inputs = [PlayerProgram]()
+            for _ in 0..<2 {
+                let results: [Int] = try await cache.process(entry) { program in
+                    inputs.append(program)
+                    if program == .prepared("bad") {
+                        if throwsError { throw URLError(.cannotDecodeContentData) }
+                        return ([], nil)
+                    }
+                    return ([7], "good")
+                }
+                XCTAssertEqual(results, [7])
+            }
+            XCTAssertEqual(inputs, [.prepared("bad"), .source("input"), .prepared("good")])
+            let refreshed = try await cache.load(for: url, replacing: entry) { Data("input".utf8) }
+            let _: [Int] = try await cache.process(refreshed) { program in
+                XCTAssertEqual(program, .source("input"))
+                return ([1], nil)
+            }
+        }
+    }
+
+    func testCancellationDoesNotRetryOrDiscardPreparedText() async throws {
+        let cache = PlayerScriptCache()
+        let url = try XCTUnwrap(URL(string: "https://example.com/player"))
+        let entry = PlayerScriptCache.Entry(url: url, data: Data("input".utf8))
+        await cache.confirm(entry, prepared: "good")
+        do {
+            let _: [Int] = try await cache.process(entry) { program in
+                XCTAssertEqual(program, .prepared("good"))
+                throw CancellationError()
+            }
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let _: [Int] = try await cache.process(entry) { program in
+            XCTAssertEqual(program, .prepared("good"))
+            return ([1], nil)
+        }
+    }
+
+    func testCancellationDuringPreparationDoesNotPublish() async throws {
+        let cache = PlayerScriptCache()
+        let url = try XCTUnwrap(URL(string: "https://example.com/player"))
+        let entry = PlayerScriptCache.Entry(url: url, data: Data("input".utf8))
+        let task = Task {
+            try await cache.process(entry) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return ([1], "cancelled")
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let cached = await cache.entry(for: url)
+        XCTAssertNil(cached)
+    }
 }
