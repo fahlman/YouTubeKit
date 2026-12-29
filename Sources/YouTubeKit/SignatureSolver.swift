@@ -17,10 +17,14 @@ class SignatureSolver {
     private let vm = JSVirtualMachine()
     private let ctx: JSContext
     
-    private let playerJS: String
-    
-    init(js: String) throws {
-        self.playerJS = js
+    private let program: PlayerProgram
+
+    convenience init(js: String) throws {
+        try self.init(program: .source(js))
+    }
+
+    init(program: PlayerProgram) throws {
+        self.program = program
         
         guard let context = JSContext(virtualMachine: vm) else {
             throw SignatureSolverError.contextCreationFailed
@@ -145,7 +149,8 @@ class SignatureSolver {
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            os_log("JSC output was: %{public}@", log: Self.log, type: .error, out)
+            // The response may include a whole prepared program. Keep it out of logs.
+            os_log("Could not decode JavaScript response", log: Self.log, type: .error)
             throw SignatureSolverError.jsonDecodingFailed(error)
         }
     }
@@ -160,6 +165,7 @@ class SignatureSolver {
     struct SolveResponse {
         let nMap: [String: String]
         let sigMap: [String: String]
+        let prepared: String?
     }
     
     func batchSolve(request: SolveRequest) throws -> SolveResponse {
@@ -169,13 +175,15 @@ class SignatureSolver {
             Request(type: .sig, challenges: request.sigInputs)
         ]
 
-        let input = Input(
-            type: .player,
-            player: self.playerJS,
-            preprocessed_player: nil,
-            requests: requests,
-            output_preprocessed: false
-        )
+        let input: Input
+        switch program {
+        case .source(let source):
+            input = Input(type: .player, player: source, preprocessed_player: nil,
+                          requests: requests, output_preprocessed: true)
+        case .prepared(let text):
+            input = Input(type: .preprocessedPlayer, player: nil, preprocessed_player: text,
+                          requests: requests, output_preprocessed: false)
+        }
 
         let response = try solve(with: input)
 
@@ -201,7 +209,14 @@ class SignatureSolver {
             }
         }
 
-        return SolveResponse(nMap: nMap, sigMap: sigMap)
+        // Preserve existing partial results, but only reuse a complete batch.
+        let complete = response.type == "result" && response.responses.count == requests.count
+            && zip(requests, response.responses).allSatisfy { request, item in
+                guard case .result = item.type, let data = item.data else { return false }
+                return request.challenges.allSatisfy { data[$0]?.isEmpty == false }
+            }
+        if !complete, case .prepared = program { throw SignatureSolverError.evaluationFailed }
+        return SolveResponse(nMap: nMap, sigMap: sigMap, prepared: complete ? response.preprocessed_player : nil)
     }
 }
 #endif

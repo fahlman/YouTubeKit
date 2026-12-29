@@ -94,8 +94,26 @@ struct SignatureTests {
     }
     
     
+    @Test("Prepared text produces the same results in a fresh context")
+    func preparedTextRoundTrip() async throws {
+        let fixture = Self.roundTripFixture
+        let source = try await downloadJavascript(fromURL: fixture.playerURL)
+        let request = SignatureSolver.SolveRequest(nInputs: [], sigInputs: fixture.pairs.map { $0.input })
+        let cold = try SignatureSolver(js: source).batchSolve(request: request)
+        let text = try #require(cold.prepared)
+        #expect(!text.isEmpty)
+        let warm = try SignatureSolver(program: .prepared(text)).batchSolve(request: request)
+        #expect(warm.sigMap == cold.sigMap)
+        #expect(warm.nMap == cold.nMap)
+        for pair in fixture.pairs {
+            #expect(warm.sigMap[pair.input] == pair.output)
+        }
+    }
+
+    private static let roundTripFixture = SignaturePlayerRequest(playerURL: URL(string: "https://www.youtube.com/s/player/6ed0d907/player_ias.vflset/en_US/base.js")!, input: "2aq0aqSyOoJXtK73m-uME_jv7-pT15gOFC02RFkGMqWpzEICs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA", output: "AOq0QJ8wRAIgXmPlOPSBkkUs1bYFYlJCfe29xx8j7v1pDL2QwbdV96sCIEzpWqMGkFR20CFOg51Tp-7vj_EMu-m37KtXJoOySqa0")
+
     @Test("Signature over all players", arguments: [
-        SignaturePlayerRequest(playerURL: URL(string: "https://www.youtube.com/s/player/6ed0d907/player_ias.vflset/en_US/base.js")!, input: "2aq0aqSyOoJXtK73m-uME_jv7-pT15gOFC02RFkGMqWpzEICs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA", output: "AOq0QJ8wRAIgXmPlOPSBkkUs1bYFYlJCfe29xx8j7v1pDL2QwbdV96sCIEzpWqMGkFR20CFOg51Tp-7vj_EMu-m37KtXJoOySqa0"),
+        Self.roundTripFixture,
         SignaturePlayerRequest(playerURL: URL(string: "https://www.youtube.com/s/player/3bb1f723/player_ias.vflset/en_US/base.js")!, input: "2aq0aqSyOoJXtK73m-uME_jv7-pT15gOFC02RFkGMqWpzEICs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA", output: "MyOSJXtKI3m-uME_jv7-pT12gOFC02RFkGoqWpzE0Cs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA"),
         SignaturePlayerRequest(playerURL: URL(string: "https://www.youtube.com/s/player/2f1832d2/player_ias.vflset/en_US/base.js")!, input: "2aq0aqSyOoJXtK73m-uME_jv7-pT15gOFC02RFkGMqWpzEICs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA", output: "0QJ8wRAIgXmPlOPSBkkUs1bYFYlJCfe29xxAj7v1pDL0QwbdV96sCIEzpWqMGkFR20CFOg51Tp-7vj_EMu-m37KtXJ2OySqa0q"),
         //SignaturePlayerRequest(playerURL: URL(string: "https://www.youtube.com/s/player/643afba4/tv-player-ias.vflset/tv-player-ias.js")!, input: "2aq0aqSyOoJXtK73m-uME_jv7-pT15gOFC02RFkGMqWpzEICs69VdbwQ0LDp1v7j8xx92efCJlYFYb1sUkkBSPOlPmXgIARw8JQ0qOAOAA", output: "AAOAOq0QJ8wRAIgXmPlOPSBkkUs1bYFYlJCfe29xx8j7vgpDL0QwbdV06sCIEzpWqMGkFR20CFOS21Tp-7vj_EMu-m37KtXJoOy1"),
