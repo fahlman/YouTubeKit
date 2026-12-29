@@ -259,6 +259,11 @@ class InnerTube {
             let signatureCipher: String? // not tested yet
             var s: String? // assigned from Extraction.applyDescrambler
             var sp: String? // signature parameter name from signatureCipher
+
+            var approximateDuration: TimeInterval? {
+                guard let value = approxDurationMs, let milliseconds = Int64(value), milliseconds > 0 else { return nil }
+                return TimeInterval(milliseconds) / 1000
+            }
         }
         
         struct AudioTrack: Decodable {

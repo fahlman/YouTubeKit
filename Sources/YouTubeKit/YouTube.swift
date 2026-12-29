@@ -38,6 +38,19 @@ public class YouTube {
         }
     }
 
+    /// Local page metadata only. Does not load a player script, resolve media URLs
+    /// or contact a remote extractor. A page without usable metadata returns nil.
+    public var watchPageMetadata: WatchPageMetadata? {
+        get async throws {
+            try Task.checkCancellation()
+            let html = try await watchHTML
+            try Task.checkCancellation()
+            let metadata = WatchPageMetadata(html: html, videoID: videoID)
+            try Task.checkCancellation()
+            return metadata
+        }
+    }
+
     public let videoID: String
     
     var watchURL: URL {
