@@ -48,6 +48,23 @@ let metadata = try await video.metadata
 ```
 This will return a `YouTubeMetadata` object.
 
+For a local preview, `try await video.watchPageMetadata` reads the watch page
+without loading the player script or resolving streams. It returns an optional
+title and lets you ask for audio timing in seconds, including fractions:
+
+```swift
+let preview = try await video.watchPageMetadata
+let seconds = preview?.audioDuration { codec, ext in
+    guard case .mp4a = codec else { return false }
+    return ext == .m4a
+}
+```
+
+A missing, mismatched, restricted or live response has no preview. Missing or
+conflicting times on matching original audio tracks yield `nil`. Network errors
+and cancellation propagate. Recheck edits against the selected stream before
+transfer. The existing `metadata` and `streams` APIs are unchanged.
+
 
 
 ### Example 1

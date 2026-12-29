@@ -74,10 +74,7 @@ public struct Stream: Sendable {
         
         self.bitrate = format.bitrate
         self.averageBitrate = format.averageBitrate
-        self.approximateDuration = format.approxDurationMs.flatMap { value in
-            guard let milliseconds = Int64(value), milliseconds > 0 else { return nil }
-            return TimeInterval(milliseconds) / 1000
-        }
+        self.approximateDuration = format.approximateDuration
         self.filesize = format.contentLength.flatMap { Int($0) }
         self.availableAt = availableAt
     }

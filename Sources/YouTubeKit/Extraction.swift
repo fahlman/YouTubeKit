@@ -348,13 +348,19 @@ class Extraction {
     /// such as video information, copyright notices, etc.
     /// - parameter watchHTML: The html contents of the watch page
     class func initialPlayerResponse(watchHTML: String) throws -> InitialPlayerResponse {
+        try initialPlayerResponse(InitialPlayerResponse.self, watchHTML: watchHTML)
+    }
+
+    // Decode only what the caller needs. Optional media fields must never
+    // interfere with the independent playability check.
+    class func initialPlayerResponse<T: Decodable>(_ type: T.Type, watchHTML: String) throws -> T {
         let patterns = [
             NSRegularExpression(#"window\[['\"]ytInitialPlayerResponse['\"]]\s*=\s*"#),
             NSRegularExpression(#"ytInitialPlayerResponse\s*=\s*"#)
         ]
         for pattern in patterns {
             do {
-                return try parseForObject(InitialPlayerResponse.self, html: watchHTML, precedingRegex: pattern)
+                return try parseForObject(type, html: watchHTML, precedingRegex: pattern)
             } catch {
                 
             }
